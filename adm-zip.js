@@ -721,12 +721,15 @@ module.exports = function (/**String*/ input, /** object */ options) {
                 return false;
             }
 
-            for (var entry in _zip.entries) {
+            for (var entry of _zip.entries) {
                 try {
                     if (entry.isDirectory) {
                         continue;
                     }
-                    var content = _zip.entries[entry].getData(pass);
+                    // iterate the entry objects themselves: a `for...in` over the
+                    // entries array also visits enumerable keys inherited from a
+                    // polluted prototype, which made test() fail on valid archives
+                    var content = entry.getData(pass);
                     if (!content) {
                         return false;
                     }
