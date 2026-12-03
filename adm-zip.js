@@ -761,6 +761,14 @@ module.exports = function (/**String*/ input, /** object */ options) {
             overwrite = get_Bool(false, overwrite);
             if (!_zip) throw Utils.Errors.NO_ZIP();
 
+            // files created by this call (dev:ino). Catches entries that reach the same
+            // file through different spellings the archive check cannot see, e.g. "A"
+            // and "a" on a case-insensitive filesystem or NFC/NFD names on macOS
+            const written = new Set();
+            const fileId = (st) => (st && st.ino ? st.dev + ":" + st.ino : null);
+            // bigint stats keep the full 64-bit file index Windows reports as ino; as a
+            // plain number it can be rounded so that two distinct files share one id
+            const statFile = (path) => filetools.fs.statSync(path, { bigint: true });
             _zip.entries.forEach(function (entry) {
                 var entryName = sanitize(targetPath, canonical(entry.entryName));
                 // reject writing through a pre-existing symlink inside the target
@@ -775,7 +783,28 @@ module.exports = function (/**String*/ input, /** object */ options) {
                 }
                 // The reverse operation for attr depend on method addFile()
                 const fileAttr = keepOriginalPermission ? entry.header.fileAttr : undefined;
-                filetools.writeFileTo(entryName, content, overwrite, fileAttr);
+                let existing = null;
+                try {
+                    existing = statFile(entryName);
+                } catch (err) {
+                    /* does not exist yet */
+                }
+                if (existing) {
+                    if (existing.isDirectory()) throw Utils.Errors.FILE_IN_THE_WAY(`"${entryName}"`);
+                    // written earlier in this same extraction: two entries, one file
+                    const id = fileId(existing);
+                    if (id !== null && written.has(id)) throw Utils.Errors.DUPLICATE_ENTRY(`"${entry.entryName}"`);
+                }
+                // false means a file from before this call was kept (overwrite === false)
+                if (filetools.writeFileTo(entryName, content, overwrite, fileAttr)) {
+                    try {
+                        const id = fileId(statFile(entryName));
+                        // no usable ino (0 on some filesystems): nothing to compare against
+                        if (id !== null) written.add(id);
+                    } catch (err) {
+                        /* custom fs without stat info */
+                    }
+                }
                 try {
                     filetools.fs.utimesSync(entryName, entry.header.time, entry.header.time);
                 } catch (err) {
